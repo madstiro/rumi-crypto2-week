@@ -38,10 +38,10 @@ so the bot balances concentration with lock-in discipline:
   book raises gross to 150% to reach the paid line; a book already
   up de-risks instead. Flatten before the deadline.
 - **Execution:** tagged market orders (`mf1.<commit8>.<n>`,
-  counter persisted before each send), tranches of at most
-  $10,000 (venue cap 25% of equity per order), quantities floored
-  to the venue increment, a 1.5%-of-equity rebalance band against
-  churn, hourly runs. A refused order is logged and skipped, never
+  counter persisted atomically before each send), sliced into
+  tranches of at most $4,000, quantities floored to the venue
+  increment, a 0.6%-of-equity rebalance band against churn,
+  hourly runs. A refused order is logged and skipped, never
   replaced with an untagged order.
 
 ## Files
@@ -56,3 +56,26 @@ so the bot balances concentration with lock-in discipline:
 
 No secrets are committed; the agent API key lives only in the
 operator's environment.
+
+## Revision notes (29 Dec 2026)
+
+After the first live day the bot was revised in place:
+
+- The profit-lock and de-risk levels now trigger at whichever
+  comes first, the fixed percentage or the live prize-50 cutoff
+  plus a buffer. The first version took the later of the two,
+  which would have held full gross well past the paid line.
+- A staleness guard refuses to trade on a frozen price feed:
+  if the newest hourly candle is more than 2.5 hours old, that
+  symbol is skipped for the run instead of sizing off old data.
+- Execution is sliced finer ($4,000 tranches, 0.6%-of-equity
+  band) so entries spread over the hour's price path, while
+  exits, flips and the final flatten may use up to twenty
+  slices so a full-size position always closes in one run.
+- Inside the last two hours before the deadline the bot goes
+  flat and stays flat; no fresh risk is opened at the bell.
+- State (order counter, peak equity, lock latch) is written
+  atomically via temp file plus rename, and `--dry-run` no
+  longer mutates it.
+- Each run logs a one-line book summary (gross, net direction,
+  largest name) so exposure can be sanity-checked from logs.

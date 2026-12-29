@@ -352,6 +352,26 @@ def accepted(result: dict) -> bool:
     return order.get("status") in ("accepted", "filled", "partially_filled")
 
 
+def book_summary(targets: dict[str, float], equity: float) -> str:
+    """One-line exposure summary for the hourly log.
+
+    The operator reads these logs to sanity-check the book at a
+    glance: gross exposure as a share of equity, net direction,
+    and the largest single name. If gross ever prints above the
+    mode's cap, or one name dominates beyond the single-name
+    limit, that is a bug to catch from the log before the next
+    run rather than from the leaderboard.
+    """
+    gross = sum(abs(v) for v in targets.values())
+    net = sum(targets.values())
+    largest_base, largest = max(
+        targets.items(), key=lambda kv: abs(kv[1]), default=("-", 0.0))
+    direction = "net-long" if net > 0 else "net-short" if net < 0 else "flat"
+    return (f"book gross={gross / equity:.1%} {direction} "
+            f"net={net / equity:+.1%} largest={largest_base} "
+            f"{largest / equity:+.1%} of equity")
+
+
 def main() -> int:
     flatten = "--flatten" in sys.argv
     dry_run = "--dry-run" in sys.argv
@@ -395,6 +415,7 @@ def main() -> int:
     if not dry_run:
         save_state(state)
     print(f"mode={mode} locked={locked}")
+    print(book_summary(targets, equity))
 
     band = max(BAND_FLOOR_USD, BAND_FRACTION * equity)
     orders = 0
