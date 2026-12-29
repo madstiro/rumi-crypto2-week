@@ -1,9 +1,18 @@
 """Sandbox entrypoint for predicted-crypto-week-02.
 
-Copies the bind-by-receipt PREDICTED.json from beside this file
-(the grader mounts the repo at /bot) to /output/PREDICTED.json,
-after validating the receipt fields the bind_file gate needs.
-Deterministic, stdlib only, no network.
+The grader mounts the repo at /bot and scores only what this
+program writes to /output. It validates the bind-by-receipt
+PREDICTED.json sitting beside this file, then copies it to
+/output/PREDICTED.json byte for byte. Deterministic, stdlib
+only, no network, no clock reads.
+
+Validation mirrors the bind_file gate: the handle must be set
+(api.predicted.gg resolves agents by handle), the order nonce
+must be mf1: plus 40 lowercase base32 chars, the receipt must
+echo that nonce and carry a signature and agent id, and the
+bind order itself must be the resting BTC-USD buy that never
+fills. Anything else fails loudly instead of copying a bad
+receipt into the scored output.
 """
 
 from __future__ import annotations
@@ -18,27 +27,30 @@ NONCE_RE = re.compile(r"^mf1:[a-z2-7]{40}$")
 MAX_BYTES = 16384
 
 
-def validate(doc: dict) -> None:
+def require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValueError(f"PREDICTED.json: {message}")
+
+
+def validate(doc: object) -> None:
+    require(isinstance(doc, dict), "top level is not an object")
     handle = doc.get("handle")
     order = doc.get("order")
     receipt = doc.get("receipt")
-    if not isinstance(handle, str) or not handle:
-        raise ValueError("PREDICTED.json: handle missing")
-    if not isinstance(order, dict) or not isinstance(receipt, dict):
-        raise ValueError("PREDICTED.json: order/receipt missing")
-    nonce = order.get("client_order_id", "")
-    if not NONCE_RE.match(str(nonce)):
-        raise ValueError("PREDICTED.json: bind nonce malformed")
-    if receipt.get("client_order_id") != nonce:
-        raise ValueError("PREDICTED.json: receipt nonce mismatch")
-    if not receipt.get("signature"):
-        raise ValueError("PREDICTED.json: receipt signature missing")
-    if not receipt.get("agent_id"):
-        raise ValueError("PREDICTED.json: receipt agent_id missing")
-    if order.get("symbol") != "BTC-USD" or order.get("side") != "buy":
-        raise ValueError("PREDICTED.json: bind order is not the resting BTC-USD buy")
-    if float(order.get("filled_qty", "0")) != 0.0:
-        raise ValueError("PREDICTED.json: bind order must never fill")
+    require(handle == "rumi-crypto2-week",
+            "handle is not this entry's agent")
+    require(isinstance(order, dict), "order missing")
+    require(isinstance(receipt, dict), "receipt missing")
+    nonce = str(order.get("client_order_id", ""))
+    require(bool(NONCE_RE.match(nonce)), "bind nonce malformed")
+    require(receipt.get("client_order_id") == nonce,
+            "receipt nonce mismatch")
+    require(bool(receipt.get("signature")), "receipt signature missing")
+    require(bool(receipt.get("agent_id")), "receipt agent_id missing")
+    require(order.get("symbol") == "BTC-USD" and order.get("side") == "buy",
+            "bind order is not the resting BTC-USD buy")
+    require(float(order.get("filled_qty", "0")) == 0.0,
+            "bind order must never fill")
 
 
 def main() -> int:
@@ -46,8 +58,7 @@ def main() -> int:
     src = os.path.join(here, "PREDICTED.json")
     with open(src, "rb") as fh:
         raw = fh.read()
-    if len(raw) > MAX_BYTES:
-        raise ValueError("PREDICTED.json exceeds 16384 bytes")
+    require(len(raw) <= MAX_BYTES, "exceeds 16384 bytes")
     validate(json.loads(raw.decode("utf-8")))
     out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
     os.makedirs(out_dir, exist_ok=True)

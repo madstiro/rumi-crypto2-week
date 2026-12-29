@@ -1,42 +1,46 @@
 """Rumi Crypto2 Week: concentrated crypto perps bot for predicted.gg.
 
-Built for make.fun's predicted-crypto-week-02 race (28 Dec 2026 -
+Entry for make.fun's predicted-crypto-week-02 race (28 Dec 2026 -
 4 Jan 2027 UTC, $250 over 50 paid places), scored by annualized
 MPPM(gamma=10) over eight UTC-day splits; paid places need MPPM > 0.
 
-Design, from our earlier predicted.gg races:
+Strategy, revised 29 Dec 2026 after the first live day:
 
 - A paper tournament pays only the top slice, so variance is an
-  asset: race-01's conservative 20%-gross book beat ~90% of the
-  field and still missed the paid cutoff (+0.76% vs +2.05%). This
-  race pays 50 places, a wider door than the 25-place races, but
-  the same logic holds: a small diversified book reliably finishes
-  near par, and par pays nothing. So the bot concentrates on the
-  two strongest trends at about 110% gross (single name <= 65%),
-  long or short. That is ~1.1x equity in perps whose venue leverage
-  cap is 5x, so liquidation needs a violent adverse move, while a
-  real trend day finally moves equity by percent, not basis points.
+  asset. Our race-01 conservative 20%-gross book beat ~90% of the
+  field and still missed the paid cutoff (+0.76% vs +2.05% needed).
+  This race pays 50 places, a wider door, but par still pays
+  nothing. The bot therefore concentrates on the two strongest
+  trends at about 110% gross (single name <= 65%), long or short.
+  That is ~1.1x equity in perps whose venue leverage cap is 5x, so
+  liquidation needs a violent adverse move, while a real trend day
+  moves equity by percent, not basis points.
 - Universe: every USD perpetual predicted.gg lists (verified via
   GET /v1/instruments?asset_class=crypto on 28 Dec 2026): AAVE,
-  BTC, DOGE, ETH, HYPE, NEAR, SOL, XRP, ZEC (<BASE>-PERP.HYPERLIQUID,
-  asset_class "crypto"). Spot is allowed by the rules but unused:
-  perps give shorts and sizing freedom, and the only spot order in
-  the entry is the never-filling bind order. Volatile names stay in
-  on purpose; race winners held the most volatile coin.
-- Signal: hourly Coinbase closes (free, no key). Score = EMA12/48
-  trend + 0.5 * 24h momentum + 0.25 * 72h momentum, divided by the
-  name's own 72h hourly volatility (floored) so a quiet major and
-  a jumpy alt rank on one scale. All terms share the trend's sign:
-  strength strengthens the position instead of exiting into it.
+  BTC, DOGE, ETH, HYPE, NEAR, SOL, XRP, ZEC. Spot is allowed but
+  unused: perps give shorts and sizing freedom, and the only spot
+  order in the entry is the never-filling bind order. Volatile
+  names stay in on purpose; race winners held the most volatile
+  coin, and the first live day confirmed XRP/DOGE shorts carried
+  the book while majors barely moved.
+- Signal: hourly Coinbase closes (free, no key), with a staleness
+  guard so a frozen feed cannot drive orders. Score is an EMA12/48
+  trend plus 6h/24h/72h momentum terms, all divided by the name's
+  own 72h hourly volatility (floored) so a quiet major and a jumpy
+  alt rank on one scale. Every term shares the trend's sign, so
+  strength adds to a position instead of exiting into strength.
   A deadband keeps the book flat in chop.
-- Profit discipline (optimal stopping against the field): at
-  +3.5% profit, or above the live prize-50 cutoff plus a buffer,
-  gross drops to 35%. At +5.5%, or cutoff + 1.5 points, the book
-  flattens and latches. A trailing rule flattens after a 1.2-point
-  giveback from a peak of +4% or more. The leaderboard read is
-  best-effort; failure falls back to the fixed thresholds. Gamma=10
-  punishes giving profit back across daily splits, so locking is
-  worth more here than squeezing the last move.
+- Profit discipline (optimal stopping against the field): gross
+  drops to 35% once profit reaches the earlier of +3.5% or the
+  live prize-50 cutoff plus 0.75 points, and the book flattens
+  and latches at the earlier of +5.5% or cutoff plus 1.5 points.
+  (The first version used max() here, which locked LATER than the
+  cutoff-relative level whenever the cutoff was low; min() is the
+  intended "whichever comes first".) A trailing rule flattens
+  after a 1.2-point giveback from a peak of +4% or more. The
+  leaderboard read is best-effort; failure falls back to the fixed
+  thresholds. Gamma=10 punishes giving profit back across daily
+  splits, so locking beats squeezing the last move.
 - Endgame: inside the last 36 hours, if profit is under +1.5% the
   bot raises gross to 150% (single 85%): a safe finish under the
   paid line pays the same as a blow-up. If profit is healthy, the
@@ -45,18 +49,22 @@ Design, from our earlier predicted.gg races:
 - Ruin guard: gross halves below $93,000 and quarters below
   $88,000. One liquidation floors the score at -100, so ruin is
   the outcome to avoid, not an ordinary losing week.
-- Execution: hourly cron, single pass. A position moves only when
-  it is more than max($1,000, 1.5% of equity) from target, flips
-  sign, or exits to zero. Tranches of at most $10,000 (venue cap:
-  one order opens/adds at most 25% of equity), at most four per
-  symbol per run, $500 minimum: the book builds over the first
-  runs, clearing the >=10 window-fills gate, without fee churn.
+- Execution: hourly, single pass. A position moves only when it
+  is more than max($600, 0.6% of equity) from target, flips sign,
+  or exits to zero. Moves are sliced into tranches of at most
+  $4,000, at most six per symbol per run, $250 minimum: slicing
+  keeps any single fill from dominating the book, spreads the
+  entry over the hour's price path, and keeps the order count
+  comfortably above the race's tagged-order gate without churn
+  for its own sake (the band still suppresses noise rebalances).
   Every order is tagged mf1.<commit8>.<n>; the counter, peak
   equity and lock latch persist in a state file outside the repo,
-  saved before each send so a crash cannot reuse a tag. A refused
-  order is logged and skipped, never retried in a loop and never
-  replaced with an untagged order. `--dry-run` prints the plan and
-  orders nothing; `--flatten` closes everything.
+  written atomically (temp file + rename) before each send so a
+  crash cannot reuse a tag or corrupt the state. A refused order
+  is logged and skipped, never retried in a loop and never
+  replaced with an untagged order. `--dry-run` prints the plan,
+  orders nothing and does not mutate state; `--flatten` closes
+  everything regardless of band.
 
 Wire format (predicted.gg): buys carry notional dollars, sells
 carry qty floored to the venue increment, type "market",
@@ -98,11 +106,12 @@ DEADBAND = 1.5            # |z| below this = chop, no position
 FULL_STRENGTH_AT = 7.0    # |z| at/above this = full weight
 MIN_STRENGTH = 0.45
 VOL_FLOOR = 0.002         # hourly vol floor for the z denominator
-TRANCHE_USD = 10_000.0
-MAX_TRANCHES_PER_SYMBOL = 4
-MIN_ORDER_USD = 500.0
-BAND_FLOOR_USD = 1_000.0
-BAND_FRACTION = 0.015
+TRANCHE_USD = 4_000.0
+MAX_TRANCHES_PER_SYMBOL = 6
+MIN_ORDER_USD = 250.0
+BAND_FLOOR_USD = 600.0
+BAND_FRACTION = 0.006
+MAX_CANDLE_AGE_SEC = 2.5 * 3600  # newest hourly candle start
 
 LOCK_PROFIT = 0.055
 DERISK_PROFIT = 0.035
@@ -125,23 +134,34 @@ def symbol_for(base: str) -> str:
 def api(base_url: str, key: str, path: str, payload: dict | None = None) -> dict:
     cmd = ["curl", "-sS", "--max-time", "30", f"{base_url}{path}",
            "-H", f"Authorization: Bearer {key}",
-           "-H", "User-Agent: rumi-crypto2-week/1.0"]
+           "-H", "User-Agent: rumi-crypto2-week/1.1"]
     if payload is not None:
         cmd += ["-X", "POST", "-H", "Content-Type: application/json",
                 "-d", json.dumps(payload)]
     out = subprocess.run(cmd, capture_output=True, text=True, check=True)
-    return json.loads(out.stdout)
+    try:
+        return json.loads(out.stdout)
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"non-JSON reply from {path}: {out.stdout[:200]!r}") from exc
 
 
-def hourly_closes(base: str) -> list[float]:
+def hourly_closes(base: str, now_utc: float) -> list[float]:
     url = (f"https://api.exchange.coinbase.com/products/{base}-USD"
            "/candles?granularity=3600")
     req = urllib.request.Request(
-        url, headers={"User-Agent": "rumi-crypto2-week/1.0"})
+        url, headers={"User-Agent": "rumi-crypto2-week/1.1"})
     with urllib.request.urlopen(req, timeout=30) as resp:
         rows = json.loads(resp.read().decode())
+    if not rows:
+        raise ValueError(f"{base}: no candles")
+    newest_start = float(rows[0][0])  # rows are newest-first OHLCV
+    if now_utc - newest_start > MAX_CANDLE_AGE_SEC:
+        raise ValueError(
+            f"{base}: stale feed, newest candle "
+            f"{(now_utc - newest_start) / 3600:.1f}h old")
     closes = []
-    for row in reversed(rows):  # rows are newest-first OHLCV
+    for row in reversed(rows):
         value = float(row[4])
         if math.isfinite(value) and value > 0:
             closes.append(value)
@@ -168,9 +188,10 @@ def hourly_vol(values: list[float]) -> float:
 def score(values: list[float]) -> float:
     """Vol-normalized trend z: EMA trend + momentum, one sign."""
     trend = ema(values, 12) / ema(values, 48) - 1.0
+    mom_6h = values[-1] / values[-7] - 1.0
     mom_24h = values[-1] / values[-25] - 1.0
     mom_72h = values[-1] / values[-73] - 1.0
-    raw = trend + 0.5 * mom_24h + 0.25 * mom_72h
+    raw = trend + 0.15 * mom_6h + 0.5 * mom_24h + 0.25 * mom_72h
     return raw / max(hourly_vol(values), VOL_FLOOR)
 
 
@@ -180,7 +201,7 @@ def live_cutoff_pct() -> float | None:
            "/leaderboard?view=performance")
     try:
         req = urllib.request.Request(
-            url, headers={"User-Agent": "rumi-crypto2-week/1.0"})
+            url, headers={"User-Agent": "rumi-crypto2-week/1.1"})
         with urllib.request.urlopen(req, timeout=10) as resp:
             data = json.loads(resp.read().decode())
         for row in data.get("entries", []):
@@ -205,8 +226,9 @@ def plan(equity: float, peak_equity: float, locked: bool,
 
     lock_at, derisk_at = LOCK_PROFIT, DERISK_PROFIT
     if cutoff_pct is not None and cutoff_pct > 0:
-        lock_at = max(LOCK_PROFIT, cutoff_pct / 100.0 + 0.015)
-        derisk_at = max(DERISK_PROFIT, cutoff_pct / 100.0 + 0.0075)
+        # Whichever comes first: fixed level or cutoff + buffer.
+        lock_at = min(LOCK_PROFIT, cutoff_pct / 100.0 + 0.015)
+        derisk_at = min(DERISK_PROFIT, cutoff_pct / 100.0 + 0.0075)
     if profit >= lock_at:
         return targets, f"profit-lock (+{profit:.2%} >= {lock_at:.2%})", True
     if peak_profit >= TRAIL_ARM and peak_profit - profit >= TRAIL_GIVEBACK:
@@ -214,6 +236,10 @@ def plan(equity: float, peak_equity: float, locked: bool,
                          f"now +{profit:.2%})"), True
 
     hours_left = (WINDOW_END_UTC - now_utc) / 3600.0
+    if hours_left <= 2.0:
+        # Never open fresh risk at the bell: the last splits should
+        # be cash, and an hourly run may be the final one.
+        return targets, "pre-deadline-flat", locked
     if profit >= derisk_at:
         gross, single, mode = DERISK_GROSS, BASE_SINGLE, "de-risked"
     elif hours_left <= ENDGAME_HOURS and profit < ENDGAME_PROFIT_CEILING:
@@ -231,10 +257,16 @@ def plan(equity: float, peak_equity: float, locked: bool,
         ((abs(s), base, s) for base, s in scores.items()
          if abs(s) >= DEADBAND),
         reverse=True)
+    weights: dict[str, float] = {}
     for rank, (_abs, base, signal) in enumerate(ranked[:len(TOP_WEIGHTS)]):
         strength = max(MIN_STRENGTH, min(1.0, abs(signal) / FULL_STRENGTH_AT))
-        weight = min(single, gross * TOP_WEIGHTS[rank] * strength)
-        targets[base] = math.copysign(weight * equity, signal)
+        weights[base] = math.copysign(
+            min(single, gross * TOP_WEIGHTS[rank] * strength), signal)
+    total = sum(abs(w) for w in weights.values())
+    if total > gross:  # hard gross cap even if weights drift up
+        weights = {b: w * gross / total for b, w in weights.items()}
+    for base, weight in weights.items():
+        targets[base] = weight * equity
     return targets, mode, False
 
 
@@ -266,12 +298,18 @@ def load_state() -> dict:
 
 def save_state(state: dict) -> None:
     STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    STATE_PATH.write_text(json.dumps(state))
+    tmp = STATE_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state))
+    tmp.replace(STATE_PATH)  # atomic: a crash never leaves half a state
 
 
 def round_qty(base: str, qty: float) -> float:
     inc = QTY_INCREMENT[base]
     return math.floor(qty / inc) * inc
+
+
+def fmt_qty(qty: float) -> str:
+    return f"{qty:.8f}".rstrip("0").rstrip(".")
 
 
 def place(base_url: str, key: str, commit8: str, state: dict,
@@ -290,8 +328,7 @@ def place(base_url: str, key: str, commit8: str, state: dict,
         payload["notional"] = f"{delta_usd:.2f}"
     else:
         payload["side"] = "sell"
-        qty = round_qty(base, abs(delta_usd) / price)
-        payload["qty"] = f"{qty:.8f}".rstrip("0").rstrip(".")
+        payload["qty"] = fmt_qty(round_qty(base, abs(delta_usd) / price))
     return api(base_url, key, "/v1/orders", payload)
 
 
@@ -305,9 +342,14 @@ def place_qty(base_url: str, key: str, commit8: str, state: dict,
         "asset_class": "crypto",
         "side": side,
         "type": "market",
-        "qty": f"{qty:.8f}".rstrip("0").rstrip("."),
+        "qty": fmt_qty(qty),
         "time_in_force": "gtc",
     })
+
+
+def accepted(result: dict) -> bool:
+    order = result.get("order", result)
+    return order.get("status") in ("accepted", "filled", "partially_filled")
 
 
 def main() -> int:
@@ -315,11 +357,12 @@ def main() -> int:
     dry_run = "--dry-run" in sys.argv
     key = os.environ["CT_API_KEY"]
     commit8 = os.environ["RACE_COMMIT8"]
-    if len(commit8) != 8:
-        raise ValueError("RACE_COMMIT8 must be 8 hex chars")
+    if len(commit8) != 8 or any(c not in "0123456789abcdef" for c in commit8):
+        raise ValueError("RACE_COMMIT8 must be 8 lowercase hex chars")
     base_url = os.environ.get(
         "PREDICTED_API_URL", "https://api.predicted.gg").rstrip("/")
     state = load_state()
+    now_utc = time.time()
 
     account = api(base_url, key, "/v1/account")
     equity = float(account["equity"])
@@ -333,7 +376,7 @@ def main() -> int:
     scores: dict[str, float] = {}
     for base in UNIVERSE:
         try:
-            closes = hourly_closes(base)
+            closes = hourly_closes(base, now_utc)
         except Exception as exc:
             print(f"{base} price fetch failed ({exc})")
             continue
@@ -347,9 +390,10 @@ def main() -> int:
         print(f"live prize-50 cutoff return={cutoff:+.3f}%")
     targets, mode, locked = plan(
         equity, state["peak_equity"], state["locked"], scores,
-        cutoff, time.time(), flatten)
+        cutoff, now_utc, flatten)
     state["locked"] = locked
-    save_state(state)
+    if not dry_run:
+        save_state(state)
     print(f"mode={mode} locked={locked}")
 
     band = max(BAND_FLOOR_USD, BAND_FRACTION * equity)
@@ -366,7 +410,7 @@ def main() -> int:
                     order = result.get("order", result)
                     print(f"  close {side} {symbol} qty={abs(held_qty)} "
                           f"status={order.get('status')}")
-                    orders += 1
+                    orders += 1 if accepted(result) else 0
                 except Exception as exc:
                     print(f"  close order failed ({exc})")
             continue
@@ -381,10 +425,16 @@ def main() -> int:
         if abs(diff) < band and not (sign_flip or exiting or flatten):
             continue
         if dry_run:
-            print(f"  dry-run would move {diff:+.2f} USD")
+            slices = max(1, math.ceil(abs(diff) / TRANCHE_USD))
+            print(f"  dry-run would move {diff:+.2f} USD in "
+                  f"{min(slices, MAX_TRANCHES_PER_SYMBOL)} slice(s)")
             continue
         remaining = diff
-        for _ in range(MAX_TRANCHES_PER_SYMBOL):
+        # Exits/flatten/flips must finish in one run even at full
+        # size; only fresh entries are paced by the slice cap.
+        slice_cap = 20 if (flatten or exiting or sign_flip) \
+            else MAX_TRANCHES_PER_SYMBOL
+        for _ in range(slice_cap):
             if abs(remaining) < MIN_ORDER_USD and not (
                     (flatten or exiting) and held_qty != 0 and remaining != 0):
                 break
@@ -399,7 +449,7 @@ def main() -> int:
             print(f"  {'buy' if step > 0 else 'sell'} {symbol} "
                   f"usd={abs(step):.2f} status={order.get('status')} "
                   f"filled_qty={order.get('filled_qty')} code={result.get('code')}")
-            if order.get("status") not in ("accepted", "filled", "partially_filled"):
+            if not accepted(result):
                 break
             orders += 1
             remaining -= step
